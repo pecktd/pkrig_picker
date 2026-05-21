@@ -1,0 +1,110 @@
+# =============================================================================
+# pkrig_picker — .gitignore
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Python
+# -----------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+
+# Distribution / packaging
+dist/
+build/
+*.egg-info/
+*.egg
+.eggs/
+MANIFEST
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Type-checker caches
+.mypy_cache/
+.pytype/
+.ruff_cache/
+
+# Test / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+*.cover
+coverage.xml
+
+# -----------------------------------------------------------------------------
+# Maya
+# -----------------------------------------------------------------------------
+# Crash / temp files written next to scenes
+*.swatches
+*.mayaSwatches
+*.mel.bak
+
+# Maya incremental save folders
+incrementalSave/
+
+# Maya 2022–2026 cache dirs (written next to .ma/.mb files)
+*.mayaAscii.lock
+*.mb.lock
+
+# -----------------------------------------------------------------------------
+# Project-specific
+# -----------------------------------------------------------------------------
+# Local environment — contains machine-specific PYTHONPATH, not for sharing
+.env
+
+# Claude Code local settings (project-specific, not shared)
+.claude/
+
+# -----------------------------------------------------------------------------
+# IDEs
+# -----------------------------------------------------------------------------
+# VS Code
+.vscode/
+
+# PyCharm / IntelliJ
+.idea/
+
+# Sublime Text
+*.sublime-workspace
+*.sublime-project
+
+# Spyder
+.spyderproject.db
+.spyproject/
+
+# -----------------------------------------------------------------------------
+# OS
+# -----------------------------------------------------------------------------
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# Linux
+*~
+.fuse_hidden*
+.nfs*
+
+# -----------------------------------------------------------------------------
+# Misc
+# -----------------------------------------------------------------------------
+# Packed archives
+*.zip
+*.tar.gz
+*.rar
+*.7z
+
+# Log files
+*.log
