@@ -112,3 +112,7 @@ the namespace of the first currently-selected Maya node.
 `maya.cmds` (deferred-imported in `maya_link.py` and `scene_io.py`) and
 PySide2/6 (`ui/qt.py` shim). No imports from any rigging package — the
 folder is fully self-contained.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).
