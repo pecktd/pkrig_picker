@@ -1,8 +1,7 @@
 """CodeEdit — a Python code editor for the picker's per-button script field.
 
 Syntax highlighting + VS Code-style autocomplete over `maya.cmds` and the
-host package (e.g. `megarig_maya`), ported from node_graph's editor so the two
-tools feel the same. Self-contained within the picker package so the folder
+host package. Self-contained within the picker package so the folder
 still ports cleanly to another host project.
 """
 

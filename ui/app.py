@@ -19,10 +19,10 @@ from .shape_edit_dialog import ShapeEditDialog
 
 _NO_NS_LABEL = ":"  # what we show in the combo for "no namespace"
 
-# Derived from the top-level package this module is imported under (e.g.
-# "megarig_maya" here, "pkrig4" if you drop the picker folder into pkrig4).
-# Keeps the window title aligned with the host project without any edits
-# after a copy/paste port.
+# Derived from the top-level package this module is imported under, i.e.
+# whatever project the picker folder is dropped into. Keeps the window
+# title aligned with the host project without any edits after a
+# copy/paste port.
 _HOST_PACKAGE = (__package__ or "").split(".", 1)[0] or "picker"
 
 
@@ -75,8 +75,8 @@ class _DocumentTab(QtWidgets.QWidget):
         if not items:
             self.panel.set_button(None, None)
             return
-        # Picking the last works the same as node_graph; selectedItems() is in
-        # unspecified order but stable enough for "show one in the panel".
+        # selectedItems() is in unspecified order but stable enough for
+        # "show one in the panel" — just pick the last.
         last = items[-1]
         self.panel.set_button(last.button, last)
 

@@ -4,8 +4,8 @@ Pure Python (no Qt) so it can be unit-tested outside Maya. Two tiers:
 
 - **Tier 1 — names in scope:** Python keywords, builtins, a few names
   commonly available to picker scripts (``cmds``/``mc`` -> ``maya.cmds`` and
-  the host package, e.g. ``megarig_maya``), plus every name imported or
-  assigned at module level in the current editor text.
+  the host package), plus every name imported or assigned at module level
+  in the current editor text.
 - **Tier 2 — member completion:** when the token under the cursor is
   ``base.prefix`` and ``base`` resolves to a live module/object, offer
   ``dir(obj)``. Because the picker runs inside a live Maya session this beats
@@ -13,9 +13,6 @@ Pure Python (no Qt) so it can be unit-tested outside Maya. Two tiers:
 
 Only import statements are executed (importing trusted studio modules is
 cheap and idempotent); script *bodies* are never run, just parsed with ``ast``.
-
-Adapted from ``node_graph.ui.completion``, trimmed of the graph-node scope —
-a picker button's script has no upstream nodes, just its own text.
 """
 
 import ast
@@ -26,8 +23,8 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 
-# Derived from the top-level package this module is imported under (e.g.
-# "megarig_maya" here, "pkrig4" if the picker folder is dropped into pkrig4).
+# Derived from the top-level package this module is imported under, i.e.
+# whatever project the picker folder is dropped into.
 _HOST_PACKAGE = (__package__ or "").split(".", 1)[0] or "picker"
 
 # Convenience names offered even before the user imports them: picker scripts
@@ -243,7 +240,7 @@ def parse_context(left_text: str) -> Tuple[Optional[str], str]:
     """Split the text left of the cursor into (dotted_base, partial_prefix).
 
     ``"cmds.crea"`` -> ``("cmds", "crea")``; ``"foo"`` -> ``(None, "foo")``;
-    ``"megarig_maya.core."`` -> ``("megarig_maya.core", "")``."""
+    ``"pkg.sub."`` -> ``("pkg.sub", "")``."""
     m = _CONTEXT_RE.search(left_text)
     if not m:
         return None, ""

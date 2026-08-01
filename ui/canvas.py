@@ -57,7 +57,7 @@ class PickerScene(QtWidgets.QGraphicsScene):
         self.edit_mode: bool = False
         # Grid snap for authoring: buttons snap to a grid while dragged in
         # edit mode, and the grid is drawn behind them. Only active in edit
-        # mode (view mode stays clean for animators). Mirrors node_graph.
+        # mode (view mode stays clean for animators).
         self.snap_to_grid: bool = True
         self.grid_size: int = GRID_SIZE
         self._suppress_snap: bool = False  # true while applying exact positions
