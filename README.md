@@ -49,13 +49,13 @@ node that hides the button when it's hidden — e.g. an IK/FK group).
 - `ui/button_item.py` — `ButtonItem(QGraphicsItem)`: renders a button's
   polygon, selectable always, hover-highlighted, movable in edit mode
   with a dashed bounding-box gizmo for non-uniform stretching.
-- `ui/property_panel.py` — right-pane form editing id / position (X, Y)
-  / label / color (a swatch opens Qt's color picker; a button also pulls
-  the color from a selected control's Maya override color) / text size /
-  targets (with **Grab from Maya selection**) / visibility link (with a
-  **Get** button that reads it from the selection) / script (a full code
-  editor). Editing the vis link with several buttons selected applies to
-  all of them.
+- `ui/property_panel.py` — right-pane form editing id / label / color (a
+  swatch opens Qt's color picker; a button also pulls the color from a
+  selected control's Maya override color) / text size / targets (with
+  **Grab from Maya selection**) / visibility link (with a **Get** button
+  that reads it from the selection) / script (a full code editor).
+  Editing the vis link with several buttons selected applies to all of
+  them. Position is set by dragging on the canvas, not from the panel.
 - `ui/code_editor.py` — `CodeEdit`: a `QPlainTextEdit` for the per-button
   script with Python syntax highlighting, Tab / Shift+Tab block
   indent/dedent, Ctrl+wheel font zoom, and VS Code-style autocomplete.
@@ -135,15 +135,15 @@ Fields beyond the geometry:
   **Shift+click** adds a button to the picker selection (and its
   targets to Maya's selection) without dropping the others; clicking
   the already-selected button re-runs its script.
-- **Edit mode:** buttons are draggable; selecting a button shows a
-  dashed bounding box with 8 handles — side handles stretch one axis,
-  corner handles stretch both. Modifiers while dragging: **Shift**
-  locks aspect ratio (corner handles only); **Ctrl** anchors at the
-  bbox's center instead of the opposite edge, so the rect grows
-  symmetrically; **Ctrl+Shift** on a corner = uniform scale from
-  center. Right-click opens the "Add button" menu (or, over a button,
-  **Replace shape** / **Edit Shape…** — see below); the property panel
-  slides in on the right.
+- **Edit mode:** buttons are draggable. Selecting one button shows 3
+  handles — corner scales uniformly, the right-edge handle scales
+  horizontally, the bottom-edge handle scales vertically — all scaling
+  the polygon symmetrically about its own center. Selecting 2+ buttons
+  shows the same 3 handles on a dashed box around the group, scaling
+  every selected button's position and shape about the group's center.
+  Drag points snap to the grid when snap is on. Right-click opens the
+  "Add button" menu (or, over a button, **Replace shape** / **Edit
+  Shape…** — see below); the property panel slides in on the right.
 
 Toggle with **Mode → Edit Mode** or **Ctrl+E**.
 

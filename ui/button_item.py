@@ -1,7 +1,7 @@
-"""ButtonItem — QGraphicsItem that renders a Button's polygon, plus a
-corner ResizeHandle that lets the user uniformly scale the polygon while
-in edit mode. View mode keeps buttons selectable but not movable, and
-hides the handle.
+"""ButtonItem — QGraphicsItem that renders a Button's polygon, plus
+ResizeHandles (corner/right-edge/bottom-edge) that scale the polygon
+about its own center while in edit mode. View mode keeps buttons
+selectable but not movable, and hides the handles.
 """
 
 import math

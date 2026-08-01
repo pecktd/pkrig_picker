@@ -4,7 +4,7 @@ A picker file is a JSON document describing a set of buttons; each button has
 a 2D position, polygon outline, color, label, and the Maya node(s) it
 selects when clicked. The same JSON is the source of truth for two views:
 the PySide canvas and the in-scene polygon round-trip (push-to-Maya /
-pull-from-Maya, planned for a later stage).
+pull-from-Maya, in `scene_io.py`).
 
 Keep this module Maya-free so it can be imported standalone for tests."""
 
