@@ -169,3 +169,35 @@ def plus(arm: float = 24.0, thickness: float = 16.0) -> List[Tuple[float, float]
         (-t, t), (-arm, t),     # left bar (upper)
         (-arm, -t), (-t, -t),   # left bar (lower)
     ]
+
+
+def bounding_box(verts) -> Tuple[float, float, float, float]:
+    """(min_x, min_y, max_x, max_y) of a vertex list. Raises on empty input."""
+    xs = [x for x, _ in verts]
+    ys = [y for _, y in verts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def fit_polygon_uniform(
+    verts, target_center: Tuple[float, float], target_w: float, target_h: float
+) -> List[Tuple[float, float]]:
+    """Scale `verts` to fit a ``target_w`` x ``target_h`` box, uniformly (so a
+    primitive keeps its aspect ratio) and re-centered on ``target_center``.
+
+    Used when replacing a button's outline with a catalog shape: the new shape
+    lands on the old one's footprint instead of the primitive's default size,
+    so the button doesn't move or jump size. A zero source extent on an axis
+    just drops that axis from the fit; if neither axis can scale, scale is 1."""
+    min_x, min_y, max_x, max_y = bounding_box(verts)
+    src_w, src_h = max_x - min_x, max_y - min_y
+
+    scales = []
+    if src_w > 1e-9 and target_w > 0:
+        scales.append(target_w / src_w)
+    if src_h > 1e-9 and target_h > 0:
+        scales.append(target_h / src_h)
+    scale = min(scales) if scales else 1.0
+
+    src_cx, src_cy = (min_x + max_x) / 2.0, (min_y + max_y) / 2.0
+    tcx, tcy = target_center
+    return [(tcx + scale * (x - src_cx), tcy + scale * (y - src_cy)) for x, y in verts]

@@ -35,11 +35,17 @@ node that hides the button when it's hidden — e.g. an IK/FK group).
   (`picker_<id>_mat`), so users can tweak colors with the Attribute
   Editor / Hypershade. Label rides along on a dedicated `pickerLabel`
   string attribute and the rest (targets, script, text_scale,
-  color-as-fallback) on a `pickerData` JSON string attribute.
+  color-as-fallback) on a `pickerData` JSON string attribute. Pull
+  reconstructs each mesh's ordered boundary loop from its border edges,
+  so reshaping a face in Maya (moving boundary points, splitting a
+  boundary edge, inserting interior edge loops) still pulls back as the
+  right outline; a mesh whose border isn't one clean loop falls back to
+  reading vertices in index order.
 - `ui/canvas.py` — `QGraphicsScene` + view with middle-mouse pan, wheel
-  zoom, and a right-click "Add button" menu (edit mode only).
-  View-mode selection drives a Maya `cmds.select` on the buttons'
-  targets; clicking the background clears Maya's selection.
+  zoom, and a right-click menu (edit mode only) to add a button, replace
+  a selected button's outline with a catalog shape, or open the CV shape
+  editor. View-mode selection drives a Maya `cmds.select` on the
+  buttons' targets; clicking the background clears Maya's selection.
 - `ui/button_item.py` — `ButtonItem(QGraphicsItem)`: renders a button's
   polygon, selectable always, hover-highlighted, movable in edit mode
   with a dashed bounding-box gizmo for non-uniform stretching.
@@ -58,8 +64,17 @@ node that hides the button when it's hidden — e.g. an IK/FK group).
   package, and every name imported or assigned at module level in the
   script, plus live `dir()`-based member completion for `base.member`
   (only import statements are executed; script bodies are just parsed).
-- `ui/app.py` — main window: File menu, Mode menu, namespace toolbar,
-  splitter with canvas + property panel.
+- `ui/shape_edit_dialog.py` — `ShapeEditDialog`: a modal CV editor for
+  one button's outline. Drag vertices individually, or rubber-band /
+  shift-click to multi-select and scale the selection as a group via a
+  dashed bounding-box gizmo (mirrors the main canvas's stretch handles).
+  Optional grid snap. Never touches the button directly — the caller
+  applies the result through `PickerScene.apply_edited_shape` so it
+  joins the normal undo stack.
+- `ui/app.py` — main window: File menu, Mode menu, namespace toolbar.
+  Each open picker file lives in its own tab (`QTabWidget`) with its own
+  scene, canvas view, property panel and file path, so several pickers
+  can be open at once; namespace, edit/view mode and snap are per-tab.
 - `ui/qt.py` — PySide2/6 shim.
 - `ui/launch.py` — `run()` for standalone, `maya_run()` parented to Maya.
 
@@ -126,10 +141,33 @@ Fields beyond the geometry:
   locks aspect ratio (corner handles only); **Ctrl** anchors at the
   bbox's center instead of the opposite edge, so the rect grows
   symmetrically; **Ctrl+Shift** on a corner = uniform scale from
-  center. Right-click opens the "Add button" menu; the property panel
+  center. Right-click opens the "Add button" menu (or, over a button,
+  **Replace shape** / **Edit Shape…** — see below); the property panel
   slides in on the right.
 
 Toggle with **Mode → Edit Mode** or **Ctrl+E**.
+
+## Multiple open files
+
+The window is a tab bar (`File → New` / `Open` each add a tab); tabs are
+closable and reorderable, and re-opening a file already open just
+focuses its tab instead of duplicating it. Each tab keeps its own
+namespace, edit/view mode and undo stack — the menu and toolbar always
+reflect whichever tab is active.
+
+## Editing a button's shape
+
+Right-click a button in edit mode for two ways to change its outline:
+
+- **Replace shape** swaps it for a catalog primitive (rectangle, hexagon,
+  octagon, etc.), scaled uniformly to fit the button's current bounding
+  box so it keeps its position and size. Works on the whole selection at
+  once when the clicked button is part of it.
+- **Edit Shape…** (also **Edit → Edit Selected Shape...**; single button
+  only) opens a CV editor — drag individual vertices, or rubber-band /
+  shift-click several and drag the group's scale handles to resize just
+  that selection. Apply commits the new outline as one undo step;
+  Cancel discards it.
 
 ## Namespace toolbar
 

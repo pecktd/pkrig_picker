@@ -22,11 +22,16 @@ attribute) so users can tweak colors using Maya's standard shader tools
 the JSON metadata is a fallback for buttons whose shader has been
 deleted manually.
 
+A button outline is a single closed polygon, so pull reconstructs the mesh's
+ordered boundary loop from its border edges. Reshaping a face in Maya — moving
+boundary points, splitting a boundary edge to add points, or inserting interior
+edge loops — still pulls back as the right outline (interior verts are dropped).
+
 Limitations:
-- Single-face polygons only. Don't extrude or split faces in Maya
-  between push and pull; the pull walks vertex indices in order.
-- Only the Z rotation of each transform is preserved (the picker is
-  flat).
+- One outline per button: a mesh with a hole or several disjoint boundary
+  loops can't be represented, so pull falls back to reading vertices in index
+  order for it (best effort).
+- Only the Z rotation of each transform is preserved (the picker is flat).
 """
 
 from __future__ import annotations
@@ -63,6 +68,73 @@ def canvas_to_maya_verts(verts) -> List[Tuple[float, float, float]]:
 def maya_to_canvas_verts(verts) -> List[Tuple[float, float]]:
     """Each entry may be (x, y) or (x, y, z); only x and y are used."""
     return [(float(v[0]), -float(v[1])) for v in verts]
+
+
+def parse_polyinfo_ids(lines) -> "dict":
+    """Turn ``polyInfo`` output into ``{component_id: [ids]}``.
+
+    Each line looks like ``"EDGE 3: 3 4 "`` — a leading token and index before
+    the colon, then the connected ids after it. Non-numeric tokens are skipped,
+    so the leading label never leaks into the ids."""
+    out = {}
+    for line in lines or []:
+        head, _, rest = line.partition(":")
+        parts = head.split()
+        if len(parts) < 2:
+            continue
+        try:
+            idx = int(parts[1])
+        except ValueError:
+            continue
+        ids = []
+        for tok in rest.split():
+            try:
+                ids.append(int(tok))
+            except ValueError:
+                pass
+        out[idx] = ids
+    return out
+
+
+def order_boundary_loop(edge_to_verts, border_edge_ids) -> "Optional[List[int]]":
+    """Order the boundary edges into a single closed vertex loop.
+
+    ``edge_to_verts`` maps an edge id to its two vertex ids; ``border_edge_ids``
+    is the subset lying on the mesh border. Returns the boundary vertex ids in
+    walk order, or None when they don't form exactly one clean loop (a hole, a
+    branch, or a disjoint second outline) — which one button can't represent."""
+    adj = {}
+    for eid in border_edge_ids:
+        pair = edge_to_verts.get(eid)
+        if not pair or len(pair) < 2:
+            return None
+        a, b = pair[0], pair[1]
+        adj.setdefault(a, []).append(b)
+        adj.setdefault(b, []).append(a)
+    if not adj:
+        return None
+    # A single closed loop means every boundary vertex has exactly two boundary
+    # neighbours. Anything else isn't a lone outline.
+    if any(len(nbrs) != 2 for nbrs in adj.values()):
+        return None
+
+    start = min(adj)
+    order = [start]
+    prev, cur = None, start
+    while True:
+        a, b = adj[cur]
+        nxt = a if a != prev else b
+        if nxt == start:
+            break
+        order.append(nxt)
+        prev, cur = cur, nxt
+        if len(order) > len(adj):  # adjacency didn't close cleanly
+            return None
+    # The loop must cover every boundary vertex; a shorter walk means a second,
+    # disjoint outline exists — which one button can't hold.
+    if len(order) != len(adj):
+        return None
+    return order
 
 
 def hex_to_rgb_floats(hex_str: str) -> Tuple[float, float, float]:
@@ -143,6 +215,32 @@ def push_to_scene(doc: schema_mod.PickerDoc, group_name: str = DEFAULT_GROUP) ->
     return group
 
 
+def _boundary_loop_local(transform) -> "Optional[List]":
+    """The mesh's outer outline as ordered local-space (x, y, z) points, walked
+    from its border edges (see order_boundary_loop). None when the border isn't
+    one clean loop, so the caller falls back to index order."""
+    from maya import cmds
+
+    edge_to_verts = parse_polyinfo_ids(cmds.polyInfo(transform, edgeToVertex=True))
+    edge_to_faces = parse_polyinfo_ids(cmds.polyInfo(transform, edgeToFace=True))
+    if not edge_to_verts or not edge_to_faces:
+        return None
+
+    # A border edge touches exactly one real face; Maya lists the missing
+    # neighbour as a negative id (or omits it), so count only non-negative ones.
+    border = {
+        eid for eid, faces in edge_to_faces.items() if len([f for f in faces if f >= 0]) == 1
+    }
+    order = order_boundary_loop(edge_to_verts, border)
+    if not order:
+        return None
+
+    return [
+        cmds.xform(f"{transform}.vtx[{i}]", q=True, translation=True, objectSpace=True)
+        for i in order
+    ]
+
+
 def pull_from_scene(group_name: str = DEFAULT_GROUP) -> schema_mod.PickerDoc:
     """Read every mesh under `group_name` back into a PickerDoc, then
     delete the group and all `pickerOwned` shader nodes so the round-trip
@@ -166,11 +264,15 @@ def pull_from_scene(group_name: str = DEFAULT_GROUP) -> schema_mod.PickerDoc:
         if not isinstance(n_verts, int) or n_verts < 3:
             continue
 
-        # Local-space vertex positions, in vertex-index order.
-        local = []
-        for i in range(n_verts):
-            pos = cmds.xform(f"{tr}.vtx[{i}]", q=True, translation=True, objectSpace=True)
-            local.append(pos)
+        # Prefer the ordered boundary loop so a face reshaped or split in Maya
+        # still pulls back as the right outline; fall back to index order for a
+        # mesh whose border isn't one clean loop.
+        local = _boundary_loop_local(tr)
+        if local is None:
+            local = [
+                cmds.xform(f"{tr}.vtx[{i}]", q=True, translation=True, objectSpace=True)
+                for i in range(n_verts)
+            ]
         shape = maya_to_canvas_verts(local)
 
         # Parent-relative transform — the group's own xform is the picker's

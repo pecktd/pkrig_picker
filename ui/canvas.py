@@ -10,6 +10,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from .. import schema as schema_mod
 from .button_item import ButtonItem, SelectionBox
 from .qt import QtCore, QtGui, QtWidgets, Qt
+from .shape_edit_dialog import ShapeEditDialog
 
 
 _SCENE_RECT = QtCore.QRectF(-2000, -2000, 4000, 4000)
@@ -454,6 +455,39 @@ class PickerScene(QtWidgets.QGraphicsScene):
         self._doc.buttons.append(btn)
         return self._add_button_item(btn)
 
+    def replace_shape(self, items, shape_name: str) -> int:
+        """Replace each button's outline with the named catalog primitive,
+        scaled to fit that button's current bounding box (uniform, centered) so
+        the button stays put and keeps its size. Rotation and everything else
+        are untouched. Returns how many buttons changed."""
+        if shape_name not in SHAPE_CATALOG:
+            raise KeyError(f"Unknown shape: {shape_name!r}")
+        buttons = [it for it in items if isinstance(it, ButtonItem)]
+        if not buttons:
+            return 0
+
+        self.push_undo()
+        factory, _ = SHAPE_CATALOG[shape_name]
+        for item in buttons:
+            current = item.button.shape
+            new_shape = factory()
+            if len(current) >= 3:
+                min_x, min_y, max_x, max_y = schema_mod.bounding_box(current)
+                new_shape = schema_mod.fit_polygon_uniform(
+                    new_shape,
+                    ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0),
+                    max_x - min_x,
+                    max_y - min_y,
+                )
+            item.set_shape(new_shape)
+        return len(buttons)
+
+    def apply_edited_shape(self, item: ButtonItem, new_shape) -> None:
+        """Commit a CV-edited outline from the shape editor dialog as one
+        undo step (mirrors `replace_shape`'s undo handling)."""
+        self.push_undo()
+        item.set_shape(new_shape)
+
     def _add_button_item(self, btn: schema_mod.Button) -> ButtonItem:
         item = ButtonItem(btn)
         self.addItem(item)
@@ -627,5 +661,44 @@ class PickerView(QtWidgets.QGraphicsView):
             act.triggered.connect(
                 lambda _checked=False, s=shape_name: self.create_button_requested.emit(s, scene_pos)
             )
+
+        # Over a button: offer to swap its outline for a catalog shape. Acts on
+        # the whole selection when the clicked button is part of it, otherwise
+        # on just the clicked one (right-clicking an unselected button).
+        clicked = self._button_at(scene_pos)
+        if clicked is not None:
+            selected = [it for it in scene.selectedItems() if isinstance(it, ButtonItem)]
+            targets = selected if clicked in selected else [clicked]
+            menu.addSeparator()
+            replace_menu = menu.addMenu("Replace shape")
+            for shape_name in sorted(SHAPE_CATALOG.keys()):
+                act = replace_menu.addAction(shape_name.capitalize())
+                act.triggered.connect(
+                    lambda _checked=False, s=shape_name, ts=list(targets): scene.replace_shape(ts, s)
+                )
+
+            # CV editing only makes sense for one button at a time.
+            if len(targets) == 1:
+                act_edit_shape = menu.addAction("Edit Shape…")
+                act_edit_shape.triggered.connect(
+                    lambda _checked=False, t=targets[0]: self._edit_shape(t)
+                )
+
         # exec_() works on both PySide2 and PySide6; PySide2 doesn't expose exec().
         menu.exec_(event.globalPos())
+
+    def _button_at(self, scene_pos) -> Optional[ButtonItem]:
+        """The topmost ButtonItem under `scene_pos`, or None. A resize handle
+        (a child of the button) resolves to its parent button."""
+        for it in self.scene().items(scene_pos):
+            candidate = it if isinstance(it, ButtonItem) else it.parentItem()
+            if isinstance(candidate, ButtonItem):
+                return candidate
+        return None
+
+    def _edit_shape(self, item: ButtonItem) -> None:
+        """Open the CV editor for `item`; apply the result as one undo step
+        if the user clicks Apply, discard it otherwise."""
+        dialog = ShapeEditDialog(list(item.button.shape), item.button.color, parent=self)
+        if dialog.exec_() == QtWidgets.QDialog.Accepted:
+            self.scene().apply_edited_shape(item, dialog.result_shape())
