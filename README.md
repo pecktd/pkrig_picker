@@ -4,24 +4,31 @@ Standalone Maya rig picker — a self-contained Python package with no
 dependency on any host rigging system.
 
 The app opens **read-only by default** for animators (clicking a button
-selects its controllers in Maya); **Mode → Edit Mode** (Ctrl+E) unlocks
-authoring (right-click to add primitives, drag to move, bounding-box
-handles to stretch, property panel to edit attrs). Push / Pull
-round-trips the buttons as flat polygon meshes in the Maya scene so
-layouts can be edited with Maya's modeling tools.
+selects its controllers in Maya, then runs the button's optional embedded
+Python script); **Mode → Edit Mode** (Ctrl+E) unlocks authoring
+(right-click to add primitives, drag to move, bounding-box handles to
+stretch, property panel to edit attrs). Push / Pull round-trips the
+buttons as flat polygon meshes in the Maya scene so layouts can be edited
+with Maya's modeling tools.
 
 A picker file is a JSON document describing buttons; each button has a 2D
-position, polygon outline, color, label, and the Maya node(s) it selects
-when clicked.
+position, polygon outline, color, label, the Maya node(s) it selects when
+clicked, an optional Python script, and an optional visibility link (a
+node that hides the button when it's hidden — e.g. an IK/FK group).
 
 ## Files
 
 - `schema.py` — JSON button-spec dataclasses (`Button`, `PickerDoc`,
-  `load`, `save`) and primitive shape factories (`rectangle`, `hexagon`,
-  `octagon`, `regular_polygon`). Maya-free; safe to import standalone.
-- `maya_link.py` — thin Maya-side helpers (list namespaces, get
-  namespace from selection, select nodes). `maya.cmds` is imported
-  inside each function so the module is importable outside Maya.
+  `load`, `save`) and primitive shape factories (`rectangle`,
+  `regular_polygon`, `hexagon`, `octagon`, `triangle`, `hexadecagon`,
+  `plus`). Maya-free; safe to import standalone.
+- `maya_link.py` — thin Maya-side helpers: list namespaces, get
+  namespace from selection, select nodes, test effective node
+  visibility (`node_is_visible`, DAG-aware, honours ancestors and display
+  layers), read the bare names of the current selection
+  (`selection_bare_names`), and read a selected control's display
+  override color as hex (`selection_override_color`). `maya.cmds` is
+  imported inside each function so the module is importable outside Maya.
 - `scene_io.py` — push the picker doc to the Maya scene as flat polygon
   meshes (one mesh per button under a `picker_canvas` group, Z=0) and
   pull it back. Each button gets its own lambert + shading engine
@@ -37,8 +44,20 @@ when clicked.
   polygon, selectable always, hover-highlighted, movable in edit mode
   with a dashed bounding-box gizmo for non-uniform stretching.
 - `ui/property_panel.py` — right-pane form editing id / position (X, Y)
-  / label / color (with a swatch that opens Qt's color picker) / text
-  size / targets / script.
+  / label / color (a swatch opens Qt's color picker; a button also pulls
+  the color from a selected control's Maya override color) / text size /
+  targets (with **Grab from Maya selection**) / visibility link (with a
+  **Get** button that reads it from the selection) / script (a full code
+  editor). Editing the vis link with several buttons selected applies to
+  all of them.
+- `ui/code_editor.py` — `CodeEdit`: a `QPlainTextEdit` for the per-button
+  script with Python syntax highlighting, Tab / Shift+Tab block
+  indent/dedent, Ctrl+wheel font zoom, and VS Code-style autocomplete.
+- `ui/completion.py` — Qt-free autocomplete backend for `CodeEdit`.
+  Offers keywords, builtins, `cmds` / `mc` (→ `maya.cmds`), the host
+  package, and every name imported or assigned at module level in the
+  script, plus live `dir()`-based member completion for `base.member`
+  (only import statements are executed; script bodies are just parsed).
 - `ui/app.py` — main window: File menu, Mode menu, namespace toolbar,
   splitter with canvas + property panel.
 - `ui/qt.py` — PySide2/6 shim.
@@ -73,11 +92,24 @@ launch.run()
       "shape": [[-10, -10], [10, -10], [10, 10], [-10, 10]],
       "color": "#88ccff",
       "label": "L FK",
-      "targets": ["L_arm_FK_ctrl"]
+      "targets": ["L_arm_FK_ctrl"],
+      "text_scale": 1.0,
+      "script": "",
+      "vis_node": ""
     }
   ]
 }
 ```
+
+Fields beyond the geometry:
+
+- `targets` — bare controller names (no namespace) selected on click.
+- `text_scale` — multiplier on the auto-computed label font size (which
+  scales with the polygon's height); `1.0` keeps the auto default.
+- `script` — optional Python source run in Maya's `__main__` after the
+  targets are selected (view-mode click only). Empty for none.
+- `vis_node` — optional bare node name; in view mode the button is hidden
+  whenever that node is hidden in Maya. Empty means "always shown".
 
 ## Modes
 
@@ -106,6 +138,32 @@ picker JSON can drive any referenced rig. The toolbar applies a prefix
 before selecting in Maya — pick `:` for "no namespace", **Refresh**
 re-scans namespaces in the scene, **From selection** sets the combo to
 the namespace of the first currently-selected Maya node.
+
+## Per-button scripts
+
+A button can carry a Python script that runs in Maya's `__main__`
+namespace right after its targets are selected (view-mode click only).
+The property panel edits it in `CodeEdit`, a small code editor with:
+
+- Python syntax highlighting.
+- Tab / Shift+Tab to indent and dedent the selected lines (Tab inserts
+  four spaces with no selection); Ctrl+wheel to zoom the font.
+- VS Code-style autocomplete (Ctrl+Space forces the popup). Candidates
+  include keywords, builtins, `cmds` / `mc` (aliases for `maya.cmds`),
+  the host package, and whatever the script itself imports or assigns;
+  typing `base.` offers live `dir()`-based member completion. Only import
+  lines are executed to resolve members — script bodies are never run,
+  just parsed.
+
+## Visibility linking
+
+Set a button's **Vis link** (`vis_node`) to a bare node name and, in
+view/animator mode, the button hides whenever that node is hidden in Maya
+— handy for hiding a limb's FK buttons while it's in IK, and vice versa.
+The canvas polls the scene so buttons hide/show live as the node is
+toggled. Edit mode always shows every button so linked ones stay
+editable. **Get** reads the link from the first selected node, and with
+several buttons selected it applies to all of them.
 
 ## External dependencies
 

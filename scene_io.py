@@ -28,6 +28,7 @@ Limitations:
 - Only the Z rotation of each transform is preserved (the picker is
   flat).
 """
+
 from __future__ import annotations
 
 import json
@@ -81,8 +82,10 @@ def hex_to_rgb_floats(hex_str: str) -> Tuple[float, float, float]:
 
 def rgb_floats_to_hex(rgb) -> str:
     """(0.5, 0.5, 0.5) -> '#808080'. Clamps each channel to 0-255."""
+
     def _channel(v):
         return max(0, min(255, int(round(float(v) * 255))))
+
     return f"#{_channel(rgb[0]):02x}{_channel(rgb[1]):02x}{_channel(rgb[2]):02x}"
 
 
@@ -151,9 +154,7 @@ def pull_from_scene(group_name: str = DEFAULT_GROUP) -> schema_mod.PickerDoc:
     if not cmds.objExists(group_name):
         return doc
 
-    children = cmds.listRelatives(
-        group_name, children=True, type="transform", fullPath=True
-    ) or []
+    children = cmds.listRelatives(group_name, children=True, type="transform", fullPath=True) or []
     for tr in children:
         shapes = cmds.listRelatives(tr, shapes=True, type="mesh") or []
         if not shapes:
@@ -168,9 +169,7 @@ def pull_from_scene(group_name: str = DEFAULT_GROUP) -> schema_mod.PickerDoc:
         # Local-space vertex positions, in vertex-index order.
         local = []
         for i in range(n_verts):
-            pos = cmds.xform(
-                f"{tr}.vtx[{i}]", q=True, translation=True, objectSpace=True
-            )
+            pos = cmds.xform(f"{tr}.vtx[{i}]", q=True, translation=True, objectSpace=True)
             local.append(pos)
         shape = maya_to_canvas_verts(local)
 
@@ -233,9 +232,7 @@ def _assign_picker_shader(transform: str, button_id: str, rgb) -> None:
     sg_name = f"picker_{button_id}_matSG"
     shader = cmds.shadingNode("lambert", asShader=True, name=shader_name)
     cmds.setAttr(f"{shader}.color", rgb[0], rgb[1], rgb[2], type="double3")
-    sg = cmds.sets(
-        renderable=True, noSurfaceShader=True, empty=True, name=sg_name
-    )
+    sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=sg_name)
     cmds.connectAttr(f"{shader}.outColor", f"{sg}.surfaceShader", force=True)
     cmds.sets(transform, edit=True, forceElement=sg)
 

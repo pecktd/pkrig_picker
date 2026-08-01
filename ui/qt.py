@@ -3,6 +3,7 @@
 Tries PySide6 first (Maya 2025+); falls back to PySide2 (Maya 2022-2024).
 Exposes QtCore, QtGui, QtWidgets, Qt, wrapInstance, and a QT_VERSION marker.
 """
+
 try:
     from PySide6 import QtCore, QtGui, QtWidgets
     from PySide6.QtCore import Qt

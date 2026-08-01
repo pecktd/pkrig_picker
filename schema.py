@@ -7,6 +7,7 @@ the PySide canvas and the in-scene polygon round-trip (push-to-Maya /
 pull-from-Maya, planned for a later stage).
 
 Keep this module Maya-free so it can be imported standalone for tests."""
+
 from __future__ import annotations
 
 import json
@@ -34,6 +35,11 @@ class Button:
     # Optional Python source run in Maya's __main__ namespace after the
     # button's targets are selected (view-mode click only).
     script: str = ""
+    # Optional bare node name (namespace-resolved like `targets`). When set,
+    # the button is only shown in view mode while that node is visible in the
+    # Maya scene — e.g. hide a limb's FK buttons when the FK controls are
+    # hidden. Empty means "always shown". Edit mode ignores this.
+    vis_node: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -46,6 +52,7 @@ class Button:
             "targets": list(self.targets),
             "text_scale": self.text_scale,
             "script": self.script,
+            "vis_node": self.vis_node,
         }
 
     @classmethod
@@ -61,6 +68,7 @@ class Button:
             targets=list(data.get("targets", [])),
             text_scale=float(data.get("text_scale", 1.0)),
             script=data.get("script", ""),
+            vis_node=data.get("vis_node", ""),
         )
 
 
@@ -106,7 +114,9 @@ def rectangle(width: float = 40.0, height: float = 24.0) -> List[Tuple[float, fl
     return [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
 
 
-def regular_polygon(sides: int, radius: float, *, rotation_deg: float = 0.0) -> List[Tuple[float, float]]:
+def regular_polygon(
+    sides: int, radius: float, *, rotation_deg: float = 0.0
+) -> List[Tuple[float, float]]:
     """Regular n-gon centered on origin with the given circumradius.
 
     `rotation_deg` rotates the whole polygon; with the default of 0, vertex
@@ -117,8 +127,7 @@ def regular_polygon(sides: int, radius: float, *, rotation_deg: float = 0.0) -> 
     rot = math.radians(rotation_deg)
     step = 2 * math.pi / sides
     return [
-        (radius * math.cos(rot + step * i), radius * math.sin(rot + step * i))
-        for i in range(sides)
+        (radius * math.cos(rot + step * i), radius * math.sin(rot + step * i)) for i in range(sides)
     ]
 
 
@@ -133,3 +142,30 @@ def octagon(radius: float = 22.0) -> List[Tuple[float, float]]:
     half-step rotation puts edges instead of vertices on the cardinal
     axes)."""
     return regular_polygon(8, radius, rotation_deg=22.5)
+
+
+def triangle(radius: float = 24.0) -> List[Tuple[float, float]]:
+    """Equilateral triangle pointing up (vertex at the top, flat bottom
+    edge)."""
+    return regular_polygon(3, radius, rotation_deg=90.0)
+
+
+def hexadecagon(radius: float = 24.0) -> List[Tuple[float, float]]:
+    """Regular 16-sided polygon (near-circle), oriented with flat top/bottom
+    edges."""
+    return regular_polygon(16, radius, rotation_deg=180.0 / 16.0)
+
+
+def plus(arm: float = 24.0, thickness: float = 16.0) -> List[Tuple[float, float]]:
+    """Plus / cross ("+") outline centered on origin. `arm` is the reach from
+    center to each tip; `thickness` is the width of the bars. Returns the 12
+    vertices of the outline (clockwise)."""
+    t = thickness / 2.0
+    return [
+        (-t, -arm), (t, -arm),  # bottom stem
+        (t, -t), (arm, -t),     # right bar (lower)
+        (arm, t), (t, t),       # right bar (upper)
+        (t, arm), (-t, arm),    # top stem
+        (-t, t), (-arm, t),     # left bar (upper)
+        (-arm, -t), (-t, -t),   # left bar (lower)
+    ]

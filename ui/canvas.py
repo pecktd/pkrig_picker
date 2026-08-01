@@ -4,15 +4,19 @@ Pan with middle mouse, zoom with wheel. Right-click opens an "Add button"
 submenu of primitive shapes; selecting one creates a button at the
 right-click position.
 """
+
 from typing import Callable, Dict, List, Optional, Tuple
 
 from .. import schema as schema_mod
-from .button_item import ButtonItem
+from .button_item import ButtonItem, SelectionBox
 from .qt import QtCore, QtGui, QtWidgets, Qt
 
 
 _SCENE_RECT = QtCore.QRectF(-2000, -2000, 4000, 4000)
 _BG_COLOR = QtGui.QColor(36, 36, 40)
+_GRID_COLOR = QtGui.QColor(60, 60, 66)
+_AXIS_COLOR = QtGui.QColor(96, 96, 108)  # x=0 / y=0 reference lines, brighter than the grid
+GRID_SIZE = 20
 
 
 # Catalog of primitive shapes shown in the right-click menu. Each entry maps
@@ -22,8 +26,11 @@ ShapeFactory = Callable[[], List[Tuple[float, float]]]
 
 SHAPE_CATALOG: Dict[str, Tuple[ShapeFactory, str]] = {
     "rectangle": (lambda: schema_mod.rectangle(40.0, 24.0), "#88aacc"),
-    "hexagon":   (lambda: schema_mod.hexagon(20.0),         "#cc8866"),
-    "octagon":   (lambda: schema_mod.octagon(22.0),         "#88cc88"),
+    "triangle": (lambda: schema_mod.triangle(24.0), "#cccc88"),
+    "hexagon": (lambda: schema_mod.hexagon(20.0), "#cc8866"),
+    "octagon": (lambda: schema_mod.octagon(22.0), "#88cc88"),
+    "hexadecagon": (lambda: schema_mod.hexadecagon(24.0), "#88cccc"),
+    "plus": (lambda: schema_mod.plus(24.0, 16.0), "#cc88cc"),
 }
 
 
@@ -34,11 +41,11 @@ class PickerScene(QtWidgets.QGraphicsScene):
     # order; subscribers typically take the last for "what to show in the
     # property panel").
     selection_changed = QtCore.Signal(list)
-    # Fires after a ButtonItem's scene position has changed (e.g. canvas
-    # drag in edit mode). Payload is the ButtonItem itself, typed as
-    # `object` to dodge the forward-reference. The property panel listens
-    # to keep its X/Y fields in sync while the user drags.
-    button_moved = QtCore.Signal(object)
+
+    # Emits the (normalized) namespace when it's auto-detected from the Maya
+    # selection because a click's targets didn't resolve — lets the toolbar
+    # combo follow along. Payload is "" for the root namespace.
+    namespace_auto_set = QtCore.Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -47,6 +54,12 @@ class PickerScene(QtWidgets.QGraphicsScene):
         self._doc: schema_mod.PickerDoc = schema_mod.PickerDoc()
         # Default to view mode so the app opens read-only for animators.
         self.edit_mode: bool = False
+        # Grid snap for authoring: buttons snap to a grid while dragged in
+        # edit mode, and the grid is drawn behind them. Only active in edit
+        # mode (view mode stays clean for animators). Mirrors node_graph.
+        self.snap_to_grid: bool = True
+        self.grid_size: int = GRID_SIZE
+        self._suppress_snap: bool = False  # true while applying exact positions
         # Namespace prefix applied to button.targets before selecting them
         # in Maya. Empty string means "use bare names" (root namespace).
         self._namespace: str = ""
@@ -56,21 +69,171 @@ class PickerScene(QtWidgets.QGraphicsScene):
         self._update_pending: bool = False
         self.selectionChanged.connect(self._schedule_selection_update)
 
+        # Snapshot-based undo: each mutating op pushes the pre-change doc dict.
+        # Simple and robust for small picker docs (full serialize/restore).
+        self._undo_stack: list = []
+        self._redo_stack: list = []
+        self._undo_limit: int = 100
+        # Holds a pre-change snapshot during a drag (move/resize) so the whole
+        # interaction collapses to one undo step; committed on mouse release.
+        self._interaction_snapshot = None
+        # Transient group-scale gizmo shown when 2+ buttons are selected.
+        self._selection_box = None
+
+        # Polls Maya so buttons linked to a node's visibility (Button.vis_node)
+        # hide/show live as that node is toggled (e.g. IK/FK switches). Only
+        # does work in view mode and only when some button is actually linked,
+        # so it's cheap when the feature is unused. See refresh_visibility.
+        self._vis_timer = QtCore.QTimer(self)
+        self._vis_timer.setInterval(400)
+        self._vis_timer.timeout.connect(self.refresh_visibility)
+        self._vis_timer.start()
+
     def get_doc(self) -> schema_mod.PickerDoc:
         return self._doc
 
     def set_doc(self, doc: schema_mod.PickerDoc) -> None:
-        """Replace the current doc and rebuild the scene's items to match."""
+        """Replace the current doc and rebuild the scene's items to match.
+        Clears the undo history (you can't undo across a load)."""
+        self._load_doc(doc)
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+
+    def _load_doc(self, doc: schema_mod.PickerDoc) -> None:
+        """Swap in `doc` and rebuild items, without touching undo history."""
         self.clear()
+        # clear() deleted the gizmo item; drop the dangling reference.
+        self._selection_box = None
         self._doc = doc
         for btn in doc.buttons:
             self._add_button_item(btn)
+
+    # --- Undo / redo ------------------------------------------------------
+
+    def push_undo(self) -> None:
+        """Record the current doc as an undo point, before a mutating op.
+        Clears the redo stack (a new edit forks history)."""
+        self._undo_stack.append(self._doc.to_dict())
+        if len(self._undo_stack) > self._undo_limit:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+
+    def begin_interaction(self) -> None:
+        """Snapshot before a drag (move/resize) so the whole gesture is one
+        undo step. No-op if a snapshot is already open."""
+        if self._interaction_snapshot is None:
+            self._interaction_snapshot = self._doc.to_dict()
+
+    def end_interaction(self) -> None:
+        """Commit the drag snapshot as an undo point if anything changed."""
+        snap = self._interaction_snapshot
+        self._interaction_snapshot = None
+        if snap is not None and snap != self._doc.to_dict():
+            self._undo_stack.append(snap)
+            if len(self._undo_stack) > self._undo_limit:
+                self._undo_stack.pop(0)
+            self._redo_stack.clear()
+
+    def can_undo(self) -> bool:
+        return bool(self._undo_stack)
+
+    def can_redo(self) -> bool:
+        return bool(self._redo_stack)
+
+    def undo(self) -> bool:
+        if not self._undo_stack:
+            return False
+        self._redo_stack.append(self._doc.to_dict())
+        self._load_doc(schema_mod.PickerDoc.from_dict(self._undo_stack.pop()))
+        return True
+
+    def redo(self) -> bool:
+        if not self._redo_stack:
+            return False
+        self._undo_stack.append(self._doc.to_dict())
+        self._load_doc(schema_mod.PickerDoc.from_dict(self._redo_stack.pop()))
+        return True
 
     def set_edit_mode(self, on: bool) -> None:
         self.edit_mode = bool(on)
         for item in self.items():
             if isinstance(item, ButtonItem):
                 item.set_edit_mode(self.edit_mode)
+        self._update_selection_gizmo()
+        # The grid only shows in edit mode; repaint so it appears/disappears.
+        self.update()
+        # Entering edit mode reveals every button; leaving it re-applies the
+        # visibility links immediately (don't wait for the next poll tick).
+        self.refresh_visibility()
+
+    def refresh_visibility(self) -> None:
+        """Show/hide buttons per their `vis_node` link. Edit mode always shows
+        everything (so hidden-linked buttons stay editable); view mode hides a
+        button whose linked node is hidden in Maya."""
+        items = [it for it in self.items() if isinstance(it, ButtonItem)]
+        if self.edit_mode or not any(it.button.vis_node for it in items):
+            for it in items:
+                if not it.isVisible():
+                    it.setVisible(True)
+            return
+        try:
+            from .. import maya_link
+        except ImportError:
+            # Standalone PySide test — no Maya to query; keep everything shown.
+            return
+        for it in items:
+            node = it.button.vis_node
+            if not node:
+                it.setVisible(True)
+                continue
+            try:
+                visible = maya_link.node_is_visible(self.resolve_target(node))
+            except Exception:
+                visible = True
+            it.setVisible(visible)
+
+    # --- Grid & snap ------------------------------------------------------
+
+    def drawBackground(self, painter, rect):
+        super().drawBackground(painter, rect)
+        # Authoring aid only: no grid in view mode, or when snap is off.
+        if not (self.snap_to_grid and self.edit_mode):
+            return
+        g = self.grid_size
+        left = int(rect.left()) - (int(rect.left()) % g)
+        top = int(rect.top()) - (int(rect.top()) % g)
+        lines = []
+        x = left
+        while x < rect.right():
+            lines.append(QtCore.QLineF(x, rect.top(), x, rect.bottom()))
+            x += g
+        y = top
+        while y < rect.bottom():
+            lines.append(QtCore.QLineF(rect.left(), y, rect.right(), y))
+            y += g
+        painter.setPen(QtGui.QPen(_GRID_COLOR, 0))
+        painter.drawLines(lines)
+
+        # x=0 / y=0 origin lines, drawn on top of the grid as a placement
+        # reference. Only the ones crossing the visible rect are drawn.
+        axis = []
+        if rect.left() <= 0 <= rect.right():
+            axis.append(QtCore.QLineF(0, rect.top(), 0, rect.bottom()))
+        if rect.top() <= 0 <= rect.bottom():
+            axis.append(QtCore.QLineF(rect.left(), 0, rect.right(), 0))
+        if axis:
+            painter.setPen(QtGui.QPen(_AXIS_COLOR, 0))
+            painter.drawLines(axis)
+
+    def set_snap_to_grid(self, enabled: bool) -> None:
+        # Affects future drags; existing buttons aren't yanked onto the grid —
+        # drag them to snap. Repaint so the grid appears/disappears.
+        self.snap_to_grid = bool(enabled)
+        self.update()
+
+    def _snap_point(self, x, y):
+        g = self.grid_size
+        return (round(x / g) * g, round(y / g) * g)
 
     def set_namespace(self, ns: str) -> None:
         ns = (ns or "").strip()
@@ -83,6 +246,98 @@ class PickerScene(QtWidgets.QGraphicsScene):
     def resolve_target(self, bare: str) -> str:
         return f"{self._namespace}:{bare}" if self._namespace else bare
 
+    def mousePressEvent(self, event):
+        # View mode: re-clicking the button that's already the sole selection
+        # doesn't change the selection, so Qt won't emit selectionChanged and
+        # the normal path won't run. Detect that case and re-fire the view-mode
+        # action so the targets get re-selected in Maya and the script re-runs.
+        if (
+            not self.edit_mode
+            and event.button() == Qt.LeftButton
+            and not (event.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier))
+        ):
+            item = self._button_at(event.scenePos())
+            selected = [it for it in self.selectedItems() if isinstance(it, ButtonItem)]
+            if item is not None and selected == [item]:
+                super().mousePressEvent(event)  # keeps it selected (no change)
+                self._apply_view_mode_selection([item])
+                return
+        # Edit mode: pressing on a button may start a move — open an undo
+        # snapshot so the whole drag collapses to one step (committed on release
+        # only if something actually moved).
+        if (
+            self.edit_mode
+            and event.button() == Qt.LeftButton
+            and self._button_at(event.scenePos()) is not None
+        ):
+            self.begin_interaction()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.LeftButton and self.edit_mode:
+            self.end_interaction()
+            # A group move doesn't change the selection, so refresh the box to
+            # follow the moved buttons.
+            if self._selection_box is not None:
+                items = [it for it in self.selectedItems() if isinstance(it, ButtonItem)]
+                if len(items) >= 2:
+                    self._selection_box.set_targets(items)
+
+    def _button_at(self, scene_pos):
+        for item in self.items(scene_pos):
+            if isinstance(item, ButtonItem):
+                return item
+        return None
+
+    def delete_selected(self) -> int:
+        """Remove the selected buttons from the scene and the doc. Returns the
+        number deleted (edit-mode authoring op; view mode is read-only)."""
+        items = [it for it in self.selectedItems() if isinstance(it, ButtonItem)]
+        if not items:
+            return 0
+        self.push_undo()
+        for it in items:
+            if it.button in self._doc.buttons:
+                self._doc.buttons.remove(it.button)
+            self.removeItem(it)
+        return len(items)
+
+    def duplicate_selected(self, offset=(GRID_SIZE, GRID_SIZE)) -> list:
+        """Duplicate the selected buttons (offset by one grid cell so the
+        copies are visible and stay grid-aligned), append them to the doc, and
+        select the copies. Returns the new ButtonItems."""
+        items = [it for it in self.selectedItems() if isinstance(it, ButtonItem)]
+        if not items:
+            return []
+        self.push_undo()
+        new_items = []
+        for it in items:
+            # Round-trip through the dict form so every field is deep-copied.
+            btn = schema_mod.Button.from_dict(it.button.to_dict())
+            btn.id = self._next_copy_id(btn.id)
+            btn.position = (btn.position[0] + offset[0], btn.position[1] + offset[1])
+            # Start the copy with no targets so it points at nothing stale:
+            # the usual workflow is to duplicate, select a new control, then
+            # reassign. This also keeps the label "Get" (which is target-first)
+            # reading the fresh Maya selection instead of the original's target.
+            btn.targets = []
+            self._doc.buttons.append(btn)
+            new_items.append(self._add_button_item(btn))
+        self.clearSelection()
+        for item in new_items:
+            item.setSelected(True)
+        return new_items
+
+    def _next_copy_id(self, base: str) -> str:
+        used = {b.id for b in self._doc.buttons}
+        candidate = f"{base}_copy"
+        i = 1
+        while candidate in used:
+            candidate = f"{base}_copy{i}"
+            i += 1
+        return candidate
+
     def _schedule_selection_update(self):
         if self._update_pending:
             return
@@ -93,17 +348,28 @@ class PickerScene(QtWidgets.QGraphicsScene):
         self._update_pending = False
         items = [it for it in self.selectedItems() if isinstance(it, ButtonItem)]
         if not self.edit_mode:
-            self.apply_view_mode_action(items)
+            self._apply_view_mode_selection(items)
+        self._update_selection_gizmo()
         self.selection_changed.emit(items)
 
-    def apply_view_mode_action(self, items):
-        """Run the view-mode click action (select targets in Maya, run
-        scripts) for the given buttons. Normally called from the
-        `selectionChanged` flush; also called directly from
-        `ButtonItem.mousePressEvent` when a click on the already-selected
-        button keeps Qt's selection unchanged (so the signal never fires
-        but the user still expects the script to re-run)."""
-        self._apply_view_mode_selection(items)
+    def selected_button_count(self) -> int:
+        return sum(1 for it in self.selectedItems() if isinstance(it, ButtonItem))
+
+    def _update_selection_gizmo(self):
+        """Show the group-scale box when 2+ buttons are selected in edit mode;
+        otherwise remove it. Refreshes each selected button's own handles so
+        they hide under the box and reappear when the selection drops to one."""
+        items = [it for it in self.selectedItems() if isinstance(it, ButtonItem)]
+        if self.edit_mode and len(items) >= 2:
+            if self._selection_box is None:
+                self._selection_box = SelectionBox()
+                self.addItem(self._selection_box)
+            self._selection_box.set_targets(items)
+        elif self._selection_box is not None:
+            self.removeItem(self._selection_box)
+            self._selection_box = None
+        for it in items:
+            it._update_handle_visibility()
 
     def _apply_view_mode_selection(self, items):
         if not items:
@@ -111,45 +377,73 @@ class PickerScene(QtWidgets.QGraphicsScene):
             # picker convention; matches what animators expect.
             try:
                 from .. import maya_link
+
                 maya_link.select_nodes([])
             except ImportError:
                 pass
             except Exception as exc:
                 print(f"[picker] deselect failed: {exc}")
             return
-        names = []
-        for it in items:
-            for bare in it.button.targets:
-                names.append(self.resolve_target(bare))
+        names = self._resolve_targets(items)
         if names:
             try:
                 from .. import maya_link
-                maya_link.select_nodes(names)
+
+                # Capture the namespace of whatever is selected in Maya right
+                # now, *before* we replace the selection — it's our fallback if
+                # the picker's own namespace doesn't resolve the targets.
+                pre_ns = maya_link.selection_namespace()
+                missing = maya_link.select_nodes(names)
+                # None of the targets exist under the current namespace. If the
+                # user had a namespaced control selected, they likely just
+                # forgot to set the namespace — adopt it from that selection and
+                # retry. Also fixes the case where the wrong namespace was set.
+                if len(missing) == len(names) and pre_ns and pre_ns != self._namespace:
+                    self._adopt_namespace(pre_ns)
+                    names = self._resolve_targets(items)
+                    maya_link.select_nodes(names)
             except ImportError:
                 # Standalone PySide test (no maya.cmds) — nothing to select.
                 pass
             except Exception as exc:
                 print(f"[picker] select failed: {exc}")
-        # Run any embedded scripts after the targets are selected so the
-        # script can use cmds.ls(sl=1) to see them. Scripts run in Maya's
-        # __main__ namespace; user-defined globals and imports are visible.
-        for it in items:
-            source = it.button.script.strip()
+        # Embedded scripts are per-button *activation* commands (e.g. an IK/FK
+        # switch). Only run one on a single-button selection: a marquee /
+        # multi-select is a bulk "select these controls" gesture, and firing
+        # every button's script — some of which re-select in Maya — would
+        # clobber the full selection we just made. Runs after the select so the
+        # script can read cmds.ls(sl=1); executes in Maya's __main__ namespace.
+        if len(items) == 1:
+            source = items[0].button.script.strip()
             if source:
-                self._run_script(source, it.button.id)
+                self._run_script(source, items[0].button.id)
+
+    def _resolve_targets(self, items) -> list:
+        """Flatten the buttons' bare targets into namespace-resolved node
+        names, in click order."""
+        return [self.resolve_target(bare) for it in items for bare in it.button.targets]
+
+    def _adopt_namespace(self, ns: str) -> None:
+        """Set the picker's namespace from an auto-detected value and notify
+        the UI so the toolbar combo follows."""
+        self.set_namespace(ns)
+        self.namespace_auto_set.emit(self._namespace)
 
     def _run_script(self, source: str, button_id: str) -> None:
         try:
             import __main__
+
             exec(source, __main__.__dict__)
         except Exception:
             import traceback
+
             traceback.print_exc()
             print(f"[picker] script on '{button_id}' raised; see traceback above.")
 
     def create_button(self, shape_name: str, scene_pos: QtCore.QPointF) -> ButtonItem:
         if shape_name not in SHAPE_CATALOG:
             raise KeyError(f"Unknown shape: {shape_name!r}")
+        self.push_undo()
         factory, default_color = SHAPE_CATALOG[shape_name]
         btn = schema_mod.Button(
             id=self._next_id(shape_name),
@@ -175,7 +469,8 @@ class PickerScene(QtWidgets.QGraphicsScene):
 
 
 class PickerView(QtWidgets.QGraphicsView):
-    """Pan with middle mouse, zoom with wheel, right-click to add a button."""
+    """Pan with middle mouse (or Alt+middle), zoom with the wheel or by
+    dragging Alt+right left/right, right-click to add a button."""
 
     create_button_requested = QtCore.Signal(str, QtCore.QPointF)
 
@@ -191,6 +486,8 @@ class PickerView(QtWidgets.QGraphicsView):
         self.setFocusPolicy(Qt.StrongFocus)
 
         self._pan_origin: Optional[QtCore.QPoint] = None
+        self._zoom_origin: Optional[QtCore.QPoint] = None
+        self._zoom_last_x: Optional[int] = None
 
     def wheelEvent(self, event):
         delta = event.angleDelta().y()
@@ -201,7 +498,27 @@ class PickerView(QtWidgets.QGraphicsView):
     def _event_pos(event):
         return event.position().toPoint() if hasattr(event, "position") else event.pos()
 
+    def _zoom_at(self, screen_pos, factor):
+        """Scale by `factor`, keeping `screen_pos` anchored to its scene point."""
+        prev_anchor = self.transformationAnchor()
+        self.setTransformationAnchor(QtWidgets.QGraphicsView.NoAnchor)
+        old_scene = self.mapToScene(screen_pos)
+        self.scale(factor, factor)
+        new_scene = self.mapToScene(screen_pos)
+        delta = new_scene - old_scene
+        self.translate(delta.x(), delta.y())
+        self.setTransformationAnchor(prev_anchor)
+
     def mousePressEvent(self, event):
+        # Alt+right drag = zoom (drag right to zoom in, left to zoom out).
+        if event.button() == Qt.RightButton and (event.modifiers() & Qt.AltModifier):
+            pos = self._event_pos(event)
+            self._zoom_origin = pos
+            self._zoom_last_x = pos.x()
+            self.setCursor(Qt.SizeHorCursor)
+            event.accept()
+            return
+        # Middle drag (with or without Ctrl) = pan.
         if event.button() == Qt.MiddleButton:
             self._pan_origin = self._event_pos(event)
             self.setCursor(Qt.ClosedHandCursor)
@@ -210,6 +527,15 @@ class PickerView(QtWidgets.QGraphicsView):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._zoom_origin is not None:
+            pos = self._event_pos(event)
+            dx = pos.x() - self._zoom_last_x
+            self._zoom_last_x = pos.x()
+            if dx != 0:
+                factor = pow(1.01, dx)
+                self._zoom_at(self._zoom_origin, factor)
+            event.accept()
+            return
         if self._pan_origin is not None:
             pos = self._event_pos(event)
             delta = pos - self._pan_origin
@@ -223,6 +549,12 @@ class PickerView(QtWidgets.QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.RightButton and self._zoom_origin is not None:
+            self._zoom_origin = None
+            self._zoom_last_x = None
+            self.unsetCursor()
+            event.accept()
+            return
         if event.button() == Qt.MiddleButton:
             self._pan_origin = None
             self.unsetCursor()
@@ -230,7 +562,57 @@ class PickerView(QtWidgets.QGraphicsView):
             return
         super().mouseReleaseEvent(event)
 
+    def keyPressEvent(self, event):
+        # Maya-style framing: bare A frames everything, bare F frames the
+        # selection. Only bare presses (no modifiers) so they don't clash with
+        # the menu shortcuts (Z / Shift+Z / Ctrl+D / Delete).
+        mods = event.modifiers()
+        no_mod = not (
+            mods & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier)
+        )
+        if no_mod and event.key() == Qt.Key_A:
+            self.frame_all()
+            event.accept()
+            return
+        if no_mod and event.key() == Qt.Key_F:
+            self.frame_selected()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _frame_rect(self, rect):
+        if rect is None or rect.isEmpty():
+            return
+        margin = 60
+        self.fitInView(rect.adjusted(-margin, -margin, margin, margin), Qt.KeepAspectRatio)
+
+    def frame_all(self):
+        """Zoom/pan so every button fits in the viewport (the `A` key)."""
+        scene = self.scene()
+        if scene is None:
+            return
+        self._frame_rect(scene.itemsBoundingRect())
+
+    def frame_selected(self):
+        """Frame the selected buttons; falls back to framing all if the
+        selection is empty (the `F` key)."""
+        scene = self.scene()
+        if scene is None:
+            return
+        items = [it for it in scene.selectedItems() if isinstance(it, ButtonItem)]
+        if not items:
+            self.frame_all()
+            return
+        rect = items[0].sceneBoundingRect()
+        for item in items[1:]:
+            rect = rect.united(item.sceneBoundingRect())
+        self._frame_rect(rect)
+
     def contextMenuEvent(self, event):
+        # Suppress the add-button menu when Alt is held — Alt+RMB is the
+        # zoom drag, not a request for the context menu.
+        if event.modifiers() & Qt.AltModifier:
+            return
         scene = self.scene()
         if not isinstance(scene, PickerScene) or not scene.edit_mode:
             # View mode: no authoring menu. Fall through so any future
